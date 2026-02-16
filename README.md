@@ -2,7 +2,7 @@
 
 A full-stack bookmark manager with real-time sync, built with **Next.js 16** (App Router), **Supabase** (Auth + PostgreSQL + Realtime), and **Tailwind CSS v4**.
 
-**Live Demo:** [https://your-vercel-url.vercel.app](https://your-vercel-url.vercel.app)
+**Live Demo:** [https://smart-bookmark-app-flame-nu.vercel.app](https://smart-bookmark-app-flame-nu.vercel.app)
 
 ---
 

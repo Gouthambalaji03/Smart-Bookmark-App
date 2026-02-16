@@ -115,7 +115,12 @@ export function BookmarkManager() {
 
   return (
     <div className="animate-fade-in">
-      <AddBookmarkForm />
+      <AddBookmarkForm onAdd={(bookmark) => {
+        setBookmarks((prev) => {
+          if (prev.some((b) => b.id === bookmark.id)) return prev;
+          return [bookmark, ...prev];
+        });
+      }} />
 
       {/* Bookmark count */}
       <div className="flex items-center justify-between mb-4">

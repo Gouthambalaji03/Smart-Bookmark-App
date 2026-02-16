@@ -3,7 +3,15 @@
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 
-export function AddBookmarkForm() {
+interface Bookmark {
+  id: string;
+  url: string;
+  title: string;
+  created_at: string;
+  user_id: string;
+}
+
+export function AddBookmarkForm({ onAdd }: { onAdd: (bookmark: Bookmark) => void }) {
   const [url, setUrl] = useState("");
   const [title, setTitle] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -15,11 +23,14 @@ export function AddBookmarkForm() {
     if (!url.trim() || !title.trim()) return;
 
     setSubmitting(true);
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from("bookmarks")
-      .insert({ url: url.trim(), title: title.trim() });
+      .insert({ url: url.trim(), title: title.trim() })
+      .select()
+      .single();
 
-    if (!error) {
+    if (!error && data) {
+      onAdd(data as Bookmark);
       setUrl("");
       setTitle("");
       setSuccess(true);

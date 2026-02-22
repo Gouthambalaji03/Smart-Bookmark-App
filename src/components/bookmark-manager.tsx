@@ -43,13 +43,24 @@ export function BookmarkManager() {
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [page, setPage] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const supabase = useMemo(() => createClient(), []);
-  const trimmedQuery = query.trim();
+  const trimmedQuery = debouncedQuery.trim();
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(query);
+    }, 350);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [query]);
 
   const fetchBookmarks = useCallback(async () => {
     setIsRefreshing(true);

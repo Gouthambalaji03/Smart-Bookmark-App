@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { AddBookmarkForm } from "./add-bookmark-form";
 
@@ -11,6 +11,8 @@ interface Bookmark {
   created_at: string;
   user_id: string;
 }
+
+const PAGE_SIZE = 10;
 
 function timeAgo(dateStr: string): string {
   const now = Date.now();
@@ -41,49 +43,55 @@ export function BookmarkManager() {
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const supabase = createClient();
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
-  const filteredBookmarks = useMemo(() => {
-    const trimmedQuery = query.trim().toLowerCase();
-    if (!trimmedQuery) return bookmarks;
+  const supabase = useMemo(() => createClient(), []);
+  const trimmedQuery = query.trim();
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
 
-    return bookmarks.filter((bookmark) => {
-      const title = bookmark.title.toLowerCase();
-      const url = bookmark.url.toLowerCase();
-      return title.includes(trimmedQuery) || url.includes(trimmedQuery);
-    });
-  }, [bookmarks, query]);
+  const fetchBookmarks = useCallback(async () => {
+    setIsRefreshing(true);
+
+    const from = (page - 1) * PAGE_SIZE;
+    const to = from + PAGE_SIZE - 1;
+
+    let request = supabase
+      .from("bookmarks")
+      .select("*", { count: "exact" })
+      .order("created_at", { ascending: false })
+      .range(from, to);
+
+    if (trimmedQuery) {
+      request = request.or(`title.ilike.%${trimmedQuery}%,url.ilike.%${trimmedQuery}%`);
+    }
+
+    const { data, count } = await request;
+    setBookmarks(data ?? []);
+    setTotalCount(count ?? 0);
+    setLoading(false);
+    setIsRefreshing(false);
+  }, [page, trimmedQuery, supabase]);
 
   useEffect(() => {
-    const fetchBookmarks = async () => {
-      const { data } = await supabase
-        .from("bookmarks")
-        .select("*")
-        .order("created_at", { ascending: false });
+    const timer = window.setTimeout(() => {
+      void fetchBookmarks();
+    }, 0);
 
-      if (data) setBookmarks(data);
-      setLoading(false);
+    return () => {
+      window.clearTimeout(timer);
     };
+  }, [fetchBookmarks]);
 
-    fetchBookmarks();
-
+  useEffect(() => {
     const channel = supabase
       .channel("bookmarks-realtime")
       .on(
         "postgres_changes",
-        { event: "INSERT", schema: "public", table: "bookmarks" },
-        (payload) => {
-          setBookmarks((prev) => {
-            if (prev.some((b) => b.id === payload.new.id)) return prev;
-            return [payload.new as Bookmark, ...prev];
-          });
-        }
-      )
-      .on(
-        "postgres_changes",
-        { event: "DELETE", schema: "public", table: "bookmarks" },
-        (payload) => {
-          setBookmarks((prev) => prev.filter((b) => b.id !== payload.old.id));
+        { event: "*", schema: "public", table: "bookmarks" },
+        () => {
+          fetchBookmarks();
         }
       )
       .subscribe();
@@ -91,12 +99,22 @@ export function BookmarkManager() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [fetchBookmarks, supabase]);
 
   const handleDelete = async (id: string) => {
     setDeletingId(id);
     await supabase.from("bookmarks").delete().eq("id", id);
     setDeletingId(null);
+    fetchBookmarks();
+  };
+
+  const handleAdd = () => {
+    if (page !== 1) {
+      setPage(1);
+      return;
+    }
+
+    fetchBookmarks();
   };
 
   if (loading) {
@@ -127,22 +145,16 @@ export function BookmarkManager() {
 
   return (
     <div className="animate-fade-in">
-      <AddBookmarkForm onAdd={(bookmark) => {
-        setBookmarks((prev) => {
-          if (prev.some((b) => b.id === bookmark.id)) return prev;
-          return [bookmark, ...prev];
-        });
-      }} />
+      <AddBookmarkForm onAdd={() => handleAdd()} />
 
-      {/* Bookmark count */}
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-gray-800">Your Bookmarks</h2>
           <span className="px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-600 rounded-full">
-            {filteredBookmarks.length}
-            {query.trim() ? ` / ${bookmarks.length}` : ""}
+            {totalCount}
           </span>
         </div>
+        {isRefreshing ? <span className="text-xs text-gray-400">Updating...</span> : null}
       </div>
 
       <div className="mb-5">
@@ -155,7 +167,10 @@ export function BookmarkManager() {
           <input
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setPage(1);
+            }}
             placeholder="Search bookmarks by title or URL"
             className="w-full bg-white border border-gray-200 rounded-xl pl-10 pr-20 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 transition-all"
           />
@@ -171,7 +186,7 @@ export function BookmarkManager() {
         </div>
       </div>
 
-      {bookmarks.length === 0 ? (
+      {totalCount === 0 ? (
         <div className="text-center py-16 animate-fade-in">
           <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gray-100 flex items-center justify-center">
             <svg className="w-8 h-8 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -183,87 +198,103 @@ export function BookmarkManager() {
             Add your first bookmark using the form above.
           </p>
         </div>
-      ) : filteredBookmarks.length === 0 ? (
-        <div className="text-center py-10 animate-fade-in">
-          <p className="text-sm text-gray-500">
-            No bookmarks match <span className="font-medium text-gray-700">&quot;{query}&quot;</span>.
-          </p>
-        </div>
       ) : (
-        <ul className="space-y-3">
-          {filteredBookmarks.map((bookmark, index) => (
-            <li
-              key={bookmark.id}
-              className="animate-slide-up"
-              style={{ animationDelay: `${index * 50}ms`, opacity: 0 }}
-            >
-              <div
-                className={`bg-white rounded-2xl border border-gray-200/80 p-4 flex items-center gap-4 hover:shadow-md hover:border-gray-300/80 transition-all group ${
-                  deletingId === bookmark.id ? "opacity-50 scale-[0.98]" : ""
-                }`}
+        <>
+          <ul className="space-y-3">
+            {bookmarks.map((bookmark, index) => (
+              <li
+                key={bookmark.id}
+                className="animate-slide-up"
+                style={{ animationDelay: `${index * 50}ms`, opacity: 0 }}
               >
-                {/* Favicon */}
-                <div className="w-10 h-10 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center flex-shrink-0 overflow-hidden">
-                  {getFaviconUrl(bookmark.url) ? (
-                    <img
-                      src={getFaviconUrl(bookmark.url)}
-                      alt=""
-                      className="w-5 h-5"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).style.display = "none";
-                        (e.target as HTMLImageElement).nextElementSibling?.classList.remove("hidden");
-                      }}
-                    />
-                  ) : null}
-                  <svg
-                    className={`w-5 h-5 text-gray-400 ${getFaviconUrl(bookmark.url) ? "hidden" : ""}`}
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={1.5}
-                  >
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9" />
-                  </svg>
-                </div>
-
-                {/* Content */}
-                <div className="min-w-0 flex-1">
-                  <h3 className="font-semibold text-gray-900 truncate text-sm">
-                    {bookmark.title}
-                  </h3>
-                  <div className="flex items-center gap-2 mt-0.5">
-                    <a
-                      href={bookmark.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-xs text-blue-600 hover:text-blue-700 hover:underline truncate"
-                    >
-                      {bookmark.url}
-                    </a>
-                    <span className="text-gray-300">&middot;</span>
-                    <span className="text-xs text-gray-400 whitespace-nowrap">
-                      {timeAgo(bookmark.created_at)}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Delete button */}
-                <button
-                  onClick={() => handleDelete(bookmark.id)}
-                  disabled={deletingId === bookmark.id}
-                  className="p-2 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-xl transition-all opacity-70 hover:opacity-100 flex-shrink-0"
-                  title="Delete bookmark"
+                <div
+                  className={`bg-white rounded-2xl border border-gray-200/80 p-4 flex items-center gap-4 hover:shadow-md hover:border-gray-300/80 transition-all group ${
+                    deletingId === bookmark.id ? "opacity-50 scale-[0.98]" : ""
+                  }`}
                 >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                  </svg>
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
+                  <div className="w-10 h-10 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center flex-shrink-0 overflow-hidden">
+                    {getFaviconUrl(bookmark.url) ? (
+                      <img
+                        src={getFaviconUrl(bookmark.url)}
+                        alt=""
+                        className="w-5 h-5"
+                        onError={(e) => {
+                          (e.target as HTMLImageElement).style.display = "none";
+                          (e.target as HTMLImageElement).nextElementSibling?.classList.remove("hidden");
+                        }}
+                      />
+                    ) : null}
+                    <svg
+                      className={`w-5 h-5 text-gray-400 ${getFaviconUrl(bookmark.url) ? "hidden" : ""}`}
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={1.5}
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9" />
+                    </svg>
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <h3 className="font-semibold text-gray-900 truncate text-sm">
+                      {bookmark.title}
+                    </h3>
+                    <div className="flex items-center gap-2 mt-0.5">
+                      <a
+                        href={bookmark.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs text-blue-600 hover:text-blue-700 hover:underline truncate"
+                      >
+                        {bookmark.url}
+                      </a>
+                      <span className="text-gray-300">&middot;</span>
+                      <span className="text-xs text-gray-400 whitespace-nowrap">
+                        {timeAgo(bookmark.created_at)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => handleDelete(bookmark.id)}
+                    disabled={deletingId === bookmark.id}
+                    className="p-2 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-xl transition-all opacity-70 hover:opacity-100 flex-shrink-0"
+                    title="Delete bookmark"
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                    </svg>
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+
+          <div className="mt-5 flex items-center justify-between">
+            <p className="text-xs text-gray-500">
+              Page {page} of {totalPages}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPage((prev) => Math.max(1, prev - 1))}
+                disabled={page <= 1 || isRefreshing}
+                className="px-3 py-1.5 text-xs rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                onClick={() => setPage((prev) => Math.min(totalPages, prev + 1))}
+                disabled={page >= totalPages || isRefreshing}
+                className="px-3 py-1.5 text-xs rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        </>
       )}
     </div>
   );
 }
-

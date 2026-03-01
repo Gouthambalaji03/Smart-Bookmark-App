@@ -16,6 +16,7 @@ export function AddBookmarkForm({ onAdd }: { onAdd: (bookmark: Bookmark) => void
   const [title, setTitle] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [error, setError] = useState("");
   const supabase = createClient();
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -23,13 +24,20 @@ export function AddBookmarkForm({ onAdd }: { onAdd: (bookmark: Bookmark) => void
     if (!url.trim() || !title.trim()) return;
 
     setSubmitting(true);
-    const { data, error } = await supabase
+    setError("");
+    const { data, error: insertError } = await supabase
       .from("bookmarks")
       .insert({ url: url.trim(), title: title.trim() })
       .select()
       .single();
 
-    if (!error && data) {
+    if (insertError) {
+      setError("Failed to add bookmark. Please try again.");
+      setSubmitting(false);
+      return;
+    }
+
+    if (data) {
       onAdd(data as Bookmark);
       setUrl("");
       setTitle("");
@@ -60,6 +68,9 @@ export function AddBookmarkForm({ onAdd }: { onAdd: (bookmark: Bookmark) => void
           </span>
         )}
       </div>
+      {error && (
+        <p className="text-xs text-red-600 bg-red-50 px-3 py-2 rounded-lg mb-3">{error}</p>
+      )}
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
           <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">

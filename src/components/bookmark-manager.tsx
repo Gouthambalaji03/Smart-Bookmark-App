@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { AddBookmarkForm } from "./add-bookmark-form";
 
@@ -55,6 +55,7 @@ export function BookmarkManager() {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedQuery(query);
+      setPage(1);
     }, 350);
 
     return () => {
@@ -75,12 +76,26 @@ export function BookmarkManager() {
       .range(from, to);
 
     if (trimmedQuery) {
-      request = request.or(`title.ilike.%${trimmedQuery}%,url.ilike.%${trimmedQuery}%`);
+      const escaped = trimmedQuery.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      request = request.or(
+        `title.ilike."%${escaped}%",url.ilike."%${escaped}%"`
+      );
     }
 
     const { data, count } = await request;
+    const newCount = count ?? 0;
+
+    if (newCount > 0 && page > 1) {
+      const maxPage = Math.ceil(newCount / PAGE_SIZE);
+      if (page > maxPage) {
+        setPage(maxPage);
+        setIsRefreshing(false);
+        return;
+      }
+    }
+
     setBookmarks(data ?? []);
-    setTotalCount(count ?? 0);
+    setTotalCount(newCount);
     setLoading(false);
     setIsRefreshing(false);
   }, [page, trimmedQuery, supabase]);
@@ -95,6 +110,11 @@ export function BookmarkManager() {
     };
   }, [fetchBookmarks]);
 
+  const fetchRef = useRef(fetchBookmarks);
+  useEffect(() => {
+    fetchRef.current = fetchBookmarks;
+  }, [fetchBookmarks]);
+
   useEffect(() => {
     const channel = supabase
       .channel("bookmarks-realtime")
@@ -102,7 +122,7 @@ export function BookmarkManager() {
         "postgres_changes",
         { event: "*", schema: "public", table: "bookmarks" },
         () => {
-          fetchBookmarks();
+          fetchRef.current();
         }
       )
       .subscribe();
@@ -110,12 +130,16 @@ export function BookmarkManager() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [fetchBookmarks, supabase]);
+  }, [supabase]);
 
   const handleDelete = async (id: string) => {
     setDeletingId(id);
-    await supabase.from("bookmarks").delete().eq("id", id);
+    const { error } = await supabase.from("bookmarks").delete().eq("id", id);
     setDeletingId(null);
+    if (error) {
+      alert("Failed to delete bookmark. Please try again.");
+      return;
+    }
     fetchBookmarks();
   };
 
@@ -178,10 +202,7 @@ export function BookmarkManager() {
           <input
             type="text"
             value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setPage(1);
-            }}
+            onChange={(e) => setQuery(e.target.value)}
             placeholder="Search bookmarks by title or URL"
             className="w-full bg-white border border-gray-200 rounded-xl pl-10 pr-20 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 transition-all"
           />
